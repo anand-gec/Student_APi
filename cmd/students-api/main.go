@@ -98,18 +98,5 @@ func main() {
 	if err := server.Shutdown(ctx); err != nil {
 		slog.Error("Failed to Shutdown server ", slog.String("error", err.Error()))
 	}
-
-	/*
-		// same as upper
-			err := server.Shutdown(ctx)
-		if err != nil {
-			slog.Error("Failed to Shutdown server ", slog.String("error", err.Error()))
-		}
-			if err := server.Shutdown(ctx); err != nil {
-			slog.Error("Failed to Shutdown server ", slog.String("error", err.Error()))
-		}
-
-	*/
-
 	slog.Info("server shutdown successfully")
 }
