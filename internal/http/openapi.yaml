@@ -1,11 +1,42 @@
 openapi: 3.0.3
 info:
   title: Student API
-  description: Admin authentication and JWT-protected student management operations.
+  description: Admin authentication, JWT-protected student management, and Swagger documentation endpoints.
   version: 1.0.0
 servers:
   - url: /
+tags:
+  - name: Admin
+    description: Admin registration, authentication, password recovery, and two-factor authentication.
+  - name: Students
+    description: Student management operations requiring an admin JWT.
+  - name: Documentation
+    description: Swagger UI and OpenAPI specification endpoints.
 paths:
+  /swagger/:
+    get:
+      tags: [Documentation]
+      summary: Open Swagger UI
+      responses:
+        "200":
+          description: Swagger UI HTML page
+          content:
+            text/html:
+              schema:
+                type: string
+        "500":
+          description: Failed to render Swagger UI
+  /swagger/openapi.yaml:
+    get:
+      tags: [Documentation]
+      summary: Get the OpenAPI specification
+      responses:
+        "200":
+          description: OpenAPI specification in YAML format
+          content:
+            application/yaml:
+              schema:
+                type: string
   /api/admin/register:
     post:
       tags: [Admin]
@@ -41,33 +72,31 @@ paths:
     post:
       tags: [Admin]
       summary: Log in as an admin and get a JWT
+      description: If two-factor authentication is enabled, include the current authenticator code in the request.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/AdminCredentials"
+              $ref: "#/components/schemas/AdminLoginRequest"
             example:
               email: admin@example.com
               password: secret123
       responses:
         "200":
-          description: Login successful
+          description: Login successful, or an authenticator code is required
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  status:
-                    type: string
-                    example: success
-                  token:
-                    type: string
-                    description: JWT token to authorize student operations
+                oneOf:
+                  - $ref: "#/components/schemas/LoginSuccess"
+                  - $ref: "#/components/schemas/TwoFactorRequired"
         "400":
           description: Invalid request body
         "401":
           description: Invalid credentials
+        "500":
+          description: Failed to generate JWT
   /api/admin/forgot-password:
     post:
       tags: [Admin]
@@ -128,8 +157,58 @@ paths:
       responses:
         "200":
           description: Password reset successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessage"
         "400":
           description: Invalid or expired token or password
+  /api/admin/2fa/setup:
+    post:
+      tags: [Admin]
+      summary: Set up two-factor authentication
+      description: Generates a TOTP secret and authenticator URL for the authenticated admin. Save the secret in an authenticator app, then verify a current code to enable 2FA.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: TOTP setup details generated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TwoFactorSetup"
+        "401":
+          description: Missing or invalid bearer token
+        "500":
+          description: Failed to generate or save the TOTP secret
+  /api/admin/2fa/verify:
+    post:
+      tags: [Admin]
+      summary: Verify and enable two-factor authentication
+      description: Submit the current six-digit code from the authenticator app configured with the secret returned by the setup operation.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TwoFactorVerifyRequest"
+            example:
+              code: "123456"
+      responses:
+        "200":
+          description: Two-factor authentication enabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessage"
+        "400":
+          description: Missing code or two-factor setup has not been initiated
+        "401":
+          description: Missing or invalid bearer token or invalid authenticator code
+        "500":
+          description: Failed to enable two-factor authentication
   /api/students:
     post:
       tags: [Students]
@@ -250,6 +329,10 @@ paths:
       responses:
         "200":
           description: Student updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessage"
         "400":
           description: Invalid student ID or student data
         "401":
@@ -300,6 +383,77 @@ components:
         password:
           type: string
           format: password
+    AdminLoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+        code:
+          type: string
+          description: Current six-digit authenticator code when two-factor authentication is enabled.
+          example: "123456"
+    LoginSuccess:
+      type: object
+      required: [status, token]
+      properties:
+        status:
+          type: string
+          example: success
+        token:
+          type: string
+          description: JWT token to authorize student operations
+    TwoFactorRequired:
+      type: object
+      required: [status, message, is_2fa_required]
+      properties:
+        status:
+          type: string
+          example: 2fa_required
+        message:
+          type: string
+          example: Please enter the 6-digit code from your authenticator app
+        is_2fa_required:
+          type: boolean
+          example: true
+    TwoFactorSetup:
+      type: object
+      required: [status, secret, otpauth_url, message]
+      properties:
+        status:
+          type: string
+          example: success
+        secret:
+          type: string
+          description: TOTP secret to enter into an authenticator app. Keep this value private.
+        otpauth_url:
+          type: string
+          description: Authenticator-compatible provisioning URL. Treat it as a secret.
+        message:
+          type: string
+          example: Enter this secret into your authenticator app, then submit the 6-digit code to /api/admin/2fa/verify
+    TwoFactorVerifyRequest:
+      type: object
+      required: [code]
+      properties:
+        code:
+          type: string
+          description: Current six-digit code from the authenticator app.
+          example: "123456"
+    StatusMessage:
+      type: object
+      required: [status, message]
+      properties:
+        status:
+          type: string
+          example: success
+        message:
+          type: string
+          example: Operation completed successfully
     StudentInput:
       type: object
       required: [name, email, age]

@@ -2,19 +2,20 @@ package admin
 
 import (
 	"encoding/json"
-	"log/slog"
 	"net/http"
 
 	"github.com/anand-gec/student-api/internal/config/utils/jwt"
-	"github.com/anand-gec/student-api/internal/storage"
+	"github.com/anand-gec/student-api/internal/http/middleware"
 	"github.com/anand-gec/student-api/internal/storage/sqlite"
 	"github.com/anand-gec/student-api/internal/utils/response"
+	"github.com/pquerna/otp/totp"
 	"golang.org/x/crypto/bcrypt"
 )
 
 type LoginRequest struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
+	Code     string `json:"code,omitempty"`
 }
 
 type ForgotPasswordRequest struct {
@@ -26,45 +27,51 @@ type ResetPasswordRequest struct {
 	NewPassword string `json:"new_password"`
 }
 
-func Login(storage storage.Storage) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		slog.Info("1. Hit Login handler")
+type Verify2FARequest struct {
+	Code string `json:"code"`
+}
 
+func Login(storage *sqlite.Sqlite) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		var req LoginRequest
 
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			slog.Error("Failed decoding JSON payload", slog.String("error", err.Error()))
 			response.WriteJson(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
 			return
 		}
 
-		slog.Info("2. Received payload", slog.String("email", req.Email))
-
 		admin, err := storage.GetAdminByEmail(req.Email)
 		if err != nil {
-			slog.Error("3. Admin lookup failed in SQLite", slog.String("error", err.Error()))
 			response.WriteJson(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
 			return
 		}
-
-		slog.Info("4. Admin record found in database", slog.Int64("id", admin.Id))
 
 		if err := bcrypt.CompareHashAndPassword([]byte(admin.Password), []byte(req.Password)); err != nil {
-			slog.Error("5. Bcrypt password comparison failed", slog.String("error", err.Error()))
 			response.WriteJson(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
 			return
 		}
 
-		slog.Info("6. Password matched successfully")
+		if admin.Is2FAEnabled {
+			if req.Code == "" {
+				response.WriteJson(w, http.StatusOK, map[string]any{
+					"status":          "2fa_required",
+					"message":         "Please enter the 6-digit code from your authenticator app",
+					"is_2fa_required": true,
+				})
+				return
+			}
+
+			if !totp.Validate(req.Code, admin.TOTPSecret) {
+				response.WriteJson(w, http.StatusUnauthorized, map[string]string{"error": "invalid 2fa code"})
+				return
+			}
+		}
 
 		token, err := jwt.GenerateToken(admin.Id, admin.Email)
 		if err != nil {
-			slog.Error("7. JWT generation failed", slog.String("error", err.Error()))
 			response.WriteJson(w, http.StatusInternalServerError, map[string]string{"error": "failed to generate token"})
 			return
 		}
-
-		slog.Info("8. Token issued successfully")
 
 		response.WriteJson(w, http.StatusOK, map[string]any{
 			"status": "success",
@@ -73,7 +80,7 @@ func Login(storage storage.Storage) http.HandlerFunc {
 	}
 }
 
-func Register(storage storage.Storage) http.HandlerFunc {
+func Register(storage *sqlite.Sqlite) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req LoginRequest
 
@@ -109,8 +116,6 @@ func ForgotPassword(storage *sqlite.Sqlite) http.HandlerFunc {
 		}
 		_, err := storage.GetAdminByEmail(req.Email)
 		if err != nil {
-			// For security, you can return 200 to prevent email enumeration,
-			// or 404/400 for explicit API responses:
 			response.WriteJson(w, http.StatusNotFound, map[string]string{"error": "admin with this email does not exist"})
 			return
 		}
@@ -121,8 +126,6 @@ func ForgotPassword(storage *sqlite.Sqlite) http.HandlerFunc {
 			return
 		}
 
-		// In production, you would send this token via an SMTP email service.
-		// For local API testing, return it in the response payload:
 		response.WriteJson(w, http.StatusOK, map[string]any{
 			"status":      "success",
 			"message":     "password reset token generated (valid for 15 minutes)",
@@ -158,6 +161,74 @@ func ResetPassword(storage *sqlite.Sqlite) http.HandlerFunc {
 		response.WriteJson(w, http.StatusOK, map[string]string{
 			"status":  "success",
 			"message": "password reset successfully. You can now login with your new password.",
+		})
+	}
+}
+
+func Setup2FA(storage *sqlite.Sqlite) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		claims, ok := r.Context().Value(middleware.AdminContextKey).(*jwt.AdminClaims)
+		if !ok {
+			response.WriteJson(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+
+		key, err := totp.Generate(totp.GenerateOpts{
+			Issuer:      "StudentManagementAPI",
+			AccountName: claims.Email,
+		})
+		if err != nil {
+			response.WriteJson(w, http.StatusInternalServerError, map[string]string{"error": "failed to generate 2fa key"})
+			return
+		}
+
+		if err := storage.SaveTOTPSecret(claims.AdminID, key.Secret()); err != nil {
+			response.WriteJson(w, http.StatusInternalServerError, map[string]string{"error": "failed to save 2fa key"})
+			return
+		}
+
+		response.WriteJson(w, http.StatusOK, map[string]any{
+			"status":      "success",
+			"secret":      key.Secret(),
+			"otpauth_url": key.URL(),
+			"message":     "Enter this secret into your authenticator app, then submit the 6-digit code to /api/admin/2fa/verify",
+		})
+	}
+}
+
+func VerifyAndEnable2FA(storage *sqlite.Sqlite) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		claims, ok := r.Context().Value(middleware.AdminContextKey).(*jwt.AdminClaims)
+		if !ok {
+			response.WriteJson(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+
+		var req Verify2FARequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Code == "" {
+			response.WriteJson(w, http.StatusBadRequest, map[string]string{"error": "6-digit code is required"})
+			return
+		}
+
+		admin, err := storage.GetAdminByEmail(claims.Email)
+		if err != nil || admin.TOTPSecret == "" {
+			response.WriteJson(w, http.StatusBadRequest, map[string]string{"error": "2fa has not been initiated"})
+			return
+		}
+
+		if !totp.Validate(req.Code, admin.TOTPSecret) {
+			response.WriteJson(w, http.StatusUnauthorized, map[string]string{"error": "invalid code, could not enable 2fa"})
+			return
+		}
+
+		if err := storage.Enable2FA(claims.AdminID); err != nil {
+			response.WriteJson(w, http.StatusInternalServerError, map[string]string{"error": "failed to enable 2fa"})
+			return
+		}
+
+		response.WriteJson(w, http.StatusOK, map[string]string{
+			"status":  "success",
+			"message": "2FA successfully enabled for your account",
 		})
 	}
 }

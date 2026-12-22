@@ -24,7 +24,7 @@ func New(cfg *config.Config) (*Sqlite, error) {
 		return nil, err
 	}
 
-	// Fixed typos: "EXISTS" and "INTEGER of Student Table "
+		// Fixed typos: "EXISTS" and "INTEGER of Student Table "
 	Studentquery := `CREATE TABLE IF NOT EXISTS students (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		name TEXT,
@@ -37,17 +37,22 @@ func New(cfg *config.Config) (*Sqlite, error) {
 		return nil, err
 	}
 
-	// for Admin table
+		// for Admin table
 	Adminquery := `CREATE TABLE IF NOT EXISTS admins(
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	email TEXT UNIQUE NOT NULL,
-	password TEXT NOT NULL
-	)`
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		email TEXT UNIQUE NOT NULL,
+		password TEXT NOT NULL,
+		totp_secret TEXT DEFAULT '',
+		is_2fa_enabled BOOLEAN DEFAULT FALSE
+	);`
 
 	_, err = db.Exec(Adminquery)
 	if err != nil {
 		return nil, err
 	}
+
+	_, _ = db.Exec(`ALTER TABLE admins ADD COLUMN totp_secret TEXT DEFAULT '';`)
+	_, _ = db.Exec(`ALTER TABLE admins ADD COLUMN is_2fa_enabled BOOLEAN DEFAULT FALSE;`)
 
 	// for forget or reset password
 	ResetQuery := `CREATE TABLE IF NOT EXISTS password_resets (
@@ -73,7 +78,7 @@ func (s *Sqlite) CreateAdmin(email, plainPassword string) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("failed to hash password: %w", err)
 	}
-	stmt, err := s.Db.Prepare("INSERT INTO admins(email,password) VALUES(?, ?)")
+	stmt, err := s.Db.Prepare("INSERT INTO admins(email, password) VALUES(?, ?)")
 	if err != nil {
 		return 0, err
 	}
@@ -87,7 +92,7 @@ func (s *Sqlite) CreateAdmin(email, plainPassword string) (int64, error) {
 }
 
 func (s *Sqlite) GetAdminByEmail(email string) (types.Admin, error) {
-	stmt, err := s.Db.Prepare("SELECT id,email,password FROM admins WHERE email = ? LIMIT 1")
+	stmt, err := s.Db.Prepare("SELECT id, email, password FROM admins WHERE email = ? LIMIT 1")
 	if err != nil {
 		return types.Admin{}, err
 	}
@@ -101,29 +106,44 @@ func (s *Sqlite) GetAdminByEmail(email string) (types.Admin, error) {
 		}
 		return types.Admin{}, fmt.Errorf("query error: %w", err)
 	}
-	return admin, err
-
+	return admin, nil
 }
 
-// for Student
-func (s *Sqlite) CreateStudent(name string, email string, age int) (int64, error) {
+func (s *Sqlite) SaveTOTPSecret(adminID int64, secret string) error {
+	stmt, err := s.Db.Prepare("UPDATE admins SET totp_secret = ? WHERE id = ?")
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
 
-	stmt, err := s.Db.Prepare("INSERT INTO students (name, email, age) VALUES(?, ?, ?)") // this is used for protection of sql injection -> VALUES(?, ?, ?)
+	_, err = stmt.Exec(secret, adminID)
+	return err
+}
+
+func (s *Sqlite) Enable2FA(adminID int64) error {
+	stmt, err := s.Db.Prepare("UPDATE admins SET is_2fa_enabled = TRUE WHERE id = ?")
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	_, err = stmt.Exec(adminID)
+	return err
+}
+
+func (s *Sqlite) CreateStudent(name string, email string, age int) (int64, error) {
+	stmt, err := s.Db.Prepare("INSERT INTO students (name, email, age) VALUES(?, ?, ?)")
 	if err != nil {
 		return 0, err
 	}
 	defer stmt.Close()
+
 	result, err := stmt.Exec(name, email, age)
 	if err != nil {
 		return 0, err
 	}
 
-	lastId, err := result.LastInsertId()
-	if err != nil {
-		return 0, err
-	}
-
-	return lastId, nil
+	return result.LastInsertId()
 }
 
 func (s *Sqlite) UpdateStudent(id int64, name string, email string, age int) error {
@@ -143,23 +163,21 @@ func (s *Sqlite) UpdateStudent(id int64, name string, email string, age int) err
 }
 
 func (s *Sqlite) GetStatusById(id int64) (types.Student, error) {
-	stmt, err := s.Db.Prepare("SELECT id, name, email, age FROM students WHERE id=?LIMIT 1")
+	stmt, err := s.Db.Prepare("SELECT id, name, email, age FROM students WHERE id = ? LIMIT 1")
 	if err != nil {
 		return types.Student{}, err
 	}
 	defer stmt.Close()
 
 	var student types.Student
-
 	err = stmt.QueryRow(id).Scan(&student.Id, &student.Name, &student.Email, &student.Age)
 	if err != nil {
 		if err == sql.ErrNoRows {
-			return types.Student{}, fmt.Errorf("no student found with id %s", fmt.Sprint(id))
+			return types.Student{}, fmt.Errorf("no student found with id %d", id)
 		}
 		return types.Student{}, fmt.Errorf("Query error: %w", err)
 	}
 	return student, nil
-
 }
 
 func (s *Sqlite) GetStudents() ([]types.Student, error) {
@@ -176,7 +194,6 @@ func (s *Sqlite) GetStudents() ([]types.Student, error) {
 	defer rows.Close()
 
 	var students []types.Student
-
 	for rows.Next() {
 		var student types.Student
 		err := rows.Scan(&student.Id, &student.Name, &student.Email, &student.Age)
@@ -189,11 +206,10 @@ func (s *Sqlite) GetStudents() ([]types.Student, error) {
 		return nil, err
 	}
 	return students, nil
-
 }
 
 func (s *Sqlite) DeleteStudentById(id int64) error {
-	stmt, err := s.Db.Prepare("DELETE FROM  students WHERE id = ?")
+	stmt, err := s.Db.Prepare("DELETE FROM students WHERE id = ?")
 	if err != nil {
 		return err
 	}
@@ -229,6 +245,8 @@ func (s *Sqlite) DeleteAllStudents() (int64, error) {
 	return rowsAffected, nil
 }
 
+// ==================== PASSWORD RESET QUERIES ====================
+
 func (s *Sqlite) StoreResetToken(email string) (string, error) {
 	_, _ = s.Db.Exec("DELETE FROM password_resets WHERE email = ?", email)
 
@@ -240,7 +258,7 @@ func (s *Sqlite) StoreResetToken(email string) (string, error) {
 
 	expireAt := time.Now().Add(15 * time.Minute)
 
-	stmt, err := s.Db.Prepare("INSERT INTO password_reset(email, token, expires_at) VALUES(?, ?, ?)")
+	stmt, err := s.Db.Prepare("INSERT INTO password_resets(email, token, expires_at) VALUES(?, ?, ?)")
 	if err != nil {
 		return "", err
 	}
@@ -257,17 +275,17 @@ func (s *Sqlite) ResetPasswordWithToken(token, newPlainPassword string) error {
 	var email string
 	var expireAt time.Time
 
-	// token in sql view
+		// token in sql view
 	row := s.Db.QueryRow("SELECT email, expires_at FROM password_resets WHERE token = ? LIMIT 1", token)
 	err := row.Scan(&email, &expireAt)
 	if err != nil {
 		if err == sql.ErrNoRows {
-			return fmt.Errorf("invalid query error: %w", err)
+			return fmt.Errorf("invalid or expired reset token")
 		}
 		return fmt.Errorf("database query error: %w", err)
 	}
 
-	// check token expire
+		// check token expire
 	if time.Now().After(expireAt) {
 		_, _ = s.Db.Exec("DELETE FROM password_resets WHERE token = ?", token)
 		return fmt.Errorf("reset token has expired")

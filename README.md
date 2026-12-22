@@ -34,7 +34,7 @@ env: "dev"
 storage_path: "storage/students.db"
 http_server:
   address: "localhost:8082"
-jwt_secret: "replace-with-a-private-random-secret"
+jwt_secret: "<SET_A_PRIVATE_SECRET_LOCALLY>"
 ```
 
 The checked-in [`config/local.yaml`](./config/local.yaml) currently sets `storage_path` to `storage/storage.go`, which is a Go source file, not a database file. Before starting the service with that config, change it to a writable database path such as `storage/students.db`. The `storage` directory already exists in this repository.
@@ -82,8 +82,8 @@ Register and login request:
 
 ```json
 {
-  "email": "admin@example.com",
-  "password": "secret123"
+  "email": "<ADMIN_EMAIL>",
+  "password": "<ADMIN_PASSWORD>"
 }
 ```
 
@@ -92,7 +92,7 @@ Successful login returns HTTP `200` with a token:
 ```json
 {
   "status": "success",
-  "token": "<jwt-token>"
+  "token": "<JWT_TOKEN>"
 }
 ```
 
@@ -102,7 +102,7 @@ To request a reset token:
 
 ```json
 {
-  "email": "admin@example.com"
+  "email": "<ADMIN_EMAIL>"
 }
 ```
 
@@ -110,8 +110,8 @@ The intended token lifetime is 15 minutes, and the token is returned in the resp
 
 ```json
 {
-  "token": "<reset-token>",
-  "new_password": "newsecret123"
+  "token": "<RESET_TOKEN>",
+  "new_password": "<NEW_PASSWORD>"
 }
 ```
 
@@ -135,7 +135,7 @@ Create and update request:
 ```json
 {
   "name": "John Doe",
-  "email": "john@example.com",
+  "email": "<STUDENT_EMAIL>",
   "age": 21
 }
 ```
@@ -147,14 +147,18 @@ New student creation returns HTTP `201` with the generated `id`. Updates return 
 Pass the login token in the `Authorization` header using the bearer scheme:
 
 ```http
-Authorization: Bearer <jwt-token>
+Authorization: Bearer <JWT_TOKEN>
 ```
 
 Tokens are signed with the configured JWT secret and expire after 24 hours. Missing or invalid tokens return HTTP `401`.
 
+All credential, token, and secret values shown in examples are placeholders. Keep real passwords, JWTs, password-reset tokens, and signing secrets out of Markdown files and source control.
+
 ## Swagger UI and OpenAPI
 
 With the service running, open [`http://localhost:8082/swagger/`](http://localhost:8082/swagger/). The embedded OpenAPI document is available at [`http://localhost:8082/swagger/openapi.yaml`](http://localhost:8082/swagger/openapi.yaml). Swagger UI assets are loaded from a CDN, so viewing the interactive UI requires an internet connection.
+
+See [`SWAGGER_UI.md`](./SWAGGER_UI.md) for a step-by-step guide to using Swagger UI and an overview of all API operations.
 
 ## Project layout
 
